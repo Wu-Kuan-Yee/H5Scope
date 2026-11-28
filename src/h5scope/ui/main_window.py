@@ -146,7 +146,8 @@ class MainWindow(QMainWindow):
         QMessageBox.about(
             self,
             "About H5Scope",
-            "H5Scope\nA graphical explorer for HDF5 files and multidimensional scientific datasets.",
+            "H5Scope\n"
+            "A graphical explorer for HDF5 files and multidimensional scientific datasets.",
         )
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:

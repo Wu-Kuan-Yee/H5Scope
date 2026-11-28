@@ -14,9 +14,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QSpinBox,
-    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -248,6 +248,13 @@ class DatasetViewer(QWidget):
         chunks = str(metadata.chunks) if metadata.chunks is not None else "Contiguous"
         maxshape = str(metadata.maxshape) if metadata.maxshape is not None else "Not available"
         compression = metadata.compression or "None"
+        minimum = (
+            _format_value(metadata.minimum) if metadata.minimum is not None else "—"
+        )
+        maximum = (
+            _format_value(metadata.maximum) if metadata.maximum is not None else "—"
+        )
+        mean = _format_value(metadata.mean) if metadata.mean is not None else "—"
 
         lines = [
             "Object type: Dataset",
@@ -265,9 +272,9 @@ class DatasetViewer(QWidget):
             f"Maximum shape: {maxshape}",
             "",
             "Summary statistics:",
-            f"  Minimum: {_format_value(metadata.minimum) if metadata.minimum is not None else '—'}",
-            f"  Maximum: {_format_value(metadata.maximum) if metadata.maximum is not None else '—'}",
-            f"  Mean: {_format_value(metadata.mean) if metadata.mean is not None else '—'}",
+            f"  Minimum: {minimum}",
+            f"  Maximum: {maximum}",
+            f"  Mean: {mean}",
             f"  {metadata.statistics_note}",
             f"Attributes: {len(metadata.attributes):,}",
         ]
