@@ -39,9 +39,7 @@ dmypy.json
 .pyre/
 .ruff_cache/
 
-# Application and build tooling
-.pyinstaller/
-*.spec
+# Application-generated logs
 *.log
 
 # Local environment and secrets
