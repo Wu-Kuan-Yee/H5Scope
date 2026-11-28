@@ -17,7 +17,7 @@ The project is under active development. The initial release focuses on reliable
 ## Requirements
 
 - Python 3.10 or newer
-- A supported Qt 6 desktop platform through PySide6
+- Qt 6 desktop components through PySide6 Essentials
 
 H5Scope is designed for Windows, macOS, and Linux. Availability of Qt and scientific Python wheels may vary on other operating systems.
 
@@ -44,6 +44,12 @@ Activate the virtual environment:
 
 ```bash
 source .venv/bin/activate
+```
+
+On Debian or Ubuntu, install the Qt runtime libraries if they are not already available:
+
+```bash
+sudo apt-get install libegl1 libgl1
 ```
 
 Install H5Scope:
