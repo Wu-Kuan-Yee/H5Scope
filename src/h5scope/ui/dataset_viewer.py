@@ -248,12 +248,8 @@ class DatasetViewer(QWidget):
         chunks = str(metadata.chunks) if metadata.chunks is not None else "Contiguous"
         maxshape = str(metadata.maxshape) if metadata.maxshape is not None else "Not available"
         compression = metadata.compression or "None"
-        minimum = (
-            _format_value(metadata.minimum) if metadata.minimum is not None else "—"
-        )
-        maximum = (
-            _format_value(metadata.maximum) if metadata.maximum is not None else "—"
-        )
+        minimum = _format_value(metadata.minimum) if metadata.minimum is not None else "—"
+        maximum = _format_value(metadata.maximum) if metadata.maximum is not None else "—"
         mean = _format_value(metadata.mean) if metadata.mean is not None else "—"
 
         lines = [

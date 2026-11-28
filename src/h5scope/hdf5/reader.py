@@ -111,9 +111,7 @@ class HDF5Reader:
             children: list[HDF5ObjectInfo] = []
             for name in obj:
                 child = obj[name]
-                child_path = (
-                    f"/{name}" if normalized_path == "/" else f"{normalized_path}/{name}"
-                )
+                child_path = f"/{name}" if normalized_path == "/" else f"{normalized_path}/{name}"
                 if isinstance(child, h5py.Group):
                     children.append(
                         HDF5ObjectInfo(
@@ -144,10 +142,7 @@ class HDF5Reader:
         normalized_path = normalize_object_path(object_path)
         with h5py.File(self.path, "r") as h5file:
             obj = h5file[normalized_path]
-            return {
-                str(name): _normalise_attribute(value)
-                for name, value in obj.attrs.items()
-            }
+            return {str(name): _normalise_attribute(value) for name, value in obj.attrs.items()}
 
     def get_dataset_metadata(
         self,
@@ -210,8 +205,7 @@ class HDF5Reader:
                 fletcher32=bool(dataset.fletcher32),
                 maxshape=tuple(dataset.maxshape) if dataset.maxshape is not None else None,
                 attributes={
-                    str(name): _normalise_attribute(value)
-                    for name, value in dataset.attrs.items()
+                    str(name): _normalise_attribute(value) for name, value in dataset.attrs.items()
                 },
                 minimum=minimum,
                 maximum=maximum,
@@ -260,8 +254,7 @@ class HDF5Reader:
             expected_indices = ndim - 2
             if len(leading_indices) != expected_indices:
                 raise ValueError(
-                    f"Expected {expected_indices} leading indices, "
-                    f"received {len(leading_indices)}"
+                    f"Expected {expected_indices} leading indices, received {len(leading_indices)}"
                 )
 
             selection: list[int | slice] = []
