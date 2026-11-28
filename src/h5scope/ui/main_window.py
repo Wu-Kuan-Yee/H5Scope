@@ -91,7 +91,6 @@ class MainWindow(QMainWindow):
         reader = HDF5Reader(path)
         try:
             reader.validate()
-            self.file_tree.set_file(path)
         except (OSError, RuntimeError, ValueError) as error:
             QMessageBox.critical(
                 self,
@@ -100,7 +99,22 @@ class MainWindow(QMainWindow):
             )
             return
 
+        # Set the active path before changing the tree: selecting its root
+        # emits object_selected synchronously and must use the newly opened file.
         self._current_file = path
+        try:
+            self.file_tree.set_file(path)
+        except (OSError, RuntimeError, ValueError) as error:
+            self._current_file = None
+            QMessageBox.critical(
+                self,
+                "Unable to inspect HDF5 file",
+                f"The selected file was opened but its structure could not be read.\n\n{error}",
+            )
+            self.file_tree.clear_file()
+            self.object_viewer.show_empty()
+            return
+
         self.setWindowTitle(f"H5Scope — {path.name}")
         self.statusBar().showMessage(f"Opened {path.name}")
 
