@@ -1,0 +1,29 @@
+# Normalize text files and use LF in the repository.
+* text=auto eol=lf
+
+# Source and documentation diff hints.
+*.py diff=python
+*.md diff=markdown
+*.toml diff=toml
+*.yml diff=yaml
+*.yaml diff=yaml
+
+# Preserve native line endings for Windows command scripts.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary assets and scientific data.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.h5 binary
+*.hdf binary
+*.hdf5 binary
+*.nc binary
+*.zip binary
+*.gz binary
+*.whl binary
