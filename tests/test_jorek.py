@@ -72,7 +72,6 @@ def test_reconstructs_cubic_poloidal_field(jorek_file: Path) -> None:
     np.testing.assert_allclose(mesh.values[[0, 2, 6, 8]], [10.0, 40.0, 20.0, 30.0])
 
 
-
 def test_rejects_meshes_that_exceed_the_sample_point_budget(jorek_file: Path) -> None:
     with pytest.raises(ValueError, match="exceeding the configured limit"):
         JOREKReader(jorek_file).read_field_mesh(1, subdivisions=3, max_points=8)
