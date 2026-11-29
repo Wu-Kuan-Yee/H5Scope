@@ -438,9 +438,7 @@ class DatasetViewer(QWidget):
         )
         if y_axis == x_axis:
             y_axis = (y_axis + 1) % ndim
-        fixed_indices = {
-            axis: control.value() for axis, control in self._fixed_controls.items()
-        }
+        fixed_indices = {axis: control.value() for axis, control in self._fixed_controls.items()}
         self._build_slice_controls(
             self._metadata,
             x_axis=x_axis,
@@ -474,19 +472,9 @@ class DatasetViewer(QWidget):
         dataset_path = self._dataset_path
         if metadata is None:
             return
-        x_axis = (
-            int(self._x_axis_combo.currentData())
-            if self._x_axis_combo is not None
-            else None
-        )
-        y_axis = (
-            int(self._y_axis_combo.currentData())
-            if self._y_axis_combo is not None
-            else None
-        )
-        fixed_indices = {
-            axis: control.value() for axis, control in self._fixed_controls.items()
-        }
+        x_axis = int(self._x_axis_combo.currentData()) if self._x_axis_combo is not None else None
+        y_axis = int(self._y_axis_combo.currentData()) if self._y_axis_combo is not None else None
+        fixed_indices = {axis: control.value() for axis, control in self._fixed_controls.items()}
         indices = tuple(fixed_indices[axis] for axis in sorted(fixed_indices))
         self.data_note.setText("Reading selected slice in the background…")
         handle = self._tasks.submit(
