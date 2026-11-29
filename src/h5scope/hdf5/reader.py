@@ -212,7 +212,7 @@ class HDF5Reader:
                     minimum = _python_number(np.min(values))
                     maximum = _python_number(np.max(values))
                     mean = _python_number(np.mean(values))
-                    statistics_note = "Calculated from all finite dataset elements."
+                    statistics_note = "Calculated from all dataset elements."
 
             return DatasetMetadata(
                 path=normalized_path,
