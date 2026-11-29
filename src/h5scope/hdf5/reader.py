@@ -140,13 +140,9 @@ class HDF5Reader:
             children: list[HDF5ObjectInfo] = []
             for name in obj:
                 child = obj[name]
-                child_path = (
-                    f"/{name}" if normalized_path == "/" else f"{normalized_path}/{name}"
-                )
+                child_path = f"/{name}" if normalized_path == "/" else f"{normalized_path}/{name}"
                 if isinstance(child, h5py.Group):
-                    children.append(
-                        HDF5ObjectInfo(path=child_path, name=name, kind="group")
-                    )
+                    children.append(HDF5ObjectInfo(path=child_path, name=name, kind="group"))
                 elif isinstance(child, h5py.Dataset):
                     children.append(
                         HDF5ObjectInfo(
@@ -169,10 +165,7 @@ class HDF5Reader:
         normalized_path = normalize_object_path(object_path)
         with h5py.File(self.path, "r") as h5file:
             obj = h5file[normalized_path]
-            return {
-                str(name): _normalise_attribute(value)
-                for name, value in obj.attrs.items()
-            }
+            return {str(name): _normalise_attribute(value) for name, value in obj.attrs.items()}
 
     def get_dataset_metadata(
         self,
@@ -235,8 +228,7 @@ class HDF5Reader:
                 fletcher32=bool(dataset.fletcher32),
                 maxshape=tuple(dataset.maxshape) if dataset.maxshape is not None else None,
                 attributes={
-                    str(name): _normalise_attribute(value)
-                    for name, value in dataset.attrs.items()
+                    str(name): _normalise_attribute(value) for name, value in dataset.attrs.items()
                 },
                 minimum=minimum,
                 maximum=maximum,
@@ -306,9 +298,7 @@ class HDF5Reader:
             selection: list[int | slice] = []
             x_step = _sampling_step(shape[x_axis], max_points_per_axis)
             y_step = (
-                _sampling_step(shape[y_axis], max_points_per_axis)
-                if y_axis is not None
-                else None
+                _sampling_step(shape[y_axis], max_points_per_axis) if y_axis is not None else None
             )
 
             for axis, length in enumerate(shape):
@@ -318,9 +308,7 @@ class HDF5Reader:
                     selection.append(slice(0, length, y_step))
                 else:
                     if length == 0:
-                        raise ValueError(
-                            f"Axis {axis} is empty and cannot be fixed to an index"
-                        )
+                        raise ValueError(f"Axis {axis} is empty and cannot be fixed to an index")
                     index = fixed.get(axis, 0)
                     if index < 0 or index >= length:
                         raise IndexError(
@@ -332,9 +320,7 @@ class HDF5Reader:
             values = np.asarray(dataset[tuple(selection)])
             x_indices = np.arange(0, shape[x_axis], x_step, dtype=np.int64)
             y_indices = (
-                np.arange(0, shape[y_axis], y_step, dtype=np.int64)
-                if y_axis is not None
-                else None
+                np.arange(0, shape[y_axis], y_step, dtype=np.int64) if y_axis is not None else None
             )
 
             if y_axis is not None and sorted(selected_axes) == [x_axis, y_axis]:
