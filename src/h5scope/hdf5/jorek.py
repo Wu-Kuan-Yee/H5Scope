@@ -196,6 +196,7 @@ class JOREKReader:
         *,
         phi: float = 0.0,
         subdivisions: int = 8,
+        max_points: int = 1_000_000,
     ) -> JOREKFieldMesh:
         """Interpolate a JOREK variable over all elements at toroidal angle phi.
 
@@ -206,6 +207,8 @@ class JOREKReader:
 
         if subdivisions < 2 or subdivisions > 64:
             raise ValueError("subdivisions must be between 2 and 64")
+        if max_points < 1:
+            raise ValueError("max_points must be a positive integer")
         if not np.isfinite(phi):
             raise ValueError("phi must be finite")
 
@@ -289,6 +292,13 @@ class JOREKReader:
                         value_dataset[variable_index - 1, :, sine_index, :],
                         dtype=np.float64,
                     ) * np.sin(phase)
+
+        total_points = metadata.n_elements * subdivisions * subdivisions
+        if total_points > max_points:
+            raise ValueError(
+                f"Requested mesh requires {total_points:,} sample points, exceeding "
+                f"the configured limit of {max_points:,}. Reduce points per element."
+            )
 
         grid = np.linspace(0.0, 1.0, subdivisions, dtype=np.float64)
         s_grid, t_grid = np.meshgrid(grid, grid, indexing="ij")
