@@ -285,6 +285,7 @@ class DatasetViewer(QWidget):
         self._reader = reader
         self._dataset_path = dataset_path
         self._last_values = None
+        self._metadata = None
         self._plot_title = dataset_path
         self.heading.setText(dataset_path)
         self.overview.setPlainText("Loading dataset metadata and preview…")
