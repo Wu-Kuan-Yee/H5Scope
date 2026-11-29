@@ -12,15 +12,15 @@ from h5scope.hdf5 import ByteLRUCache, HDF5DataService
 
 def test_lru_cache_evicts_oldest_entries_to_respect_budget() -> None:
     cache: ByteLRUCache[str, bytes] = ByteLRUCache(max_bytes=5)
-    cache.put("first", b"123", 3)
-    cache.put("second", b"45", 2)
+    cache.put("first", b"12", 2)
+    cache.put("second", b"34", 2)
 
-    assert cache.get("first") == b"123"
-    cache.put("third", b"678", 3)
+    assert cache.get("first") == b"12"
+    cache.put("third", b"567", 3)
 
-    assert cache.get("first") == b"123"
+    assert cache.get("first") == b"12"
     assert cache.get("second") is None
-    assert cache.get("third") == b"678"
+    assert cache.get("third") == b"567"
     assert cache.bytes_used == 5
 
 
