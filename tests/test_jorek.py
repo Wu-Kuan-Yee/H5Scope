@@ -56,7 +56,40 @@ def test_detects_jorek_restart_and_reads_metadata(jorek_file: Path) -> None:
     assert metadata.n_elements == 1
     assert metadata.time == pytest.approx(0.125)
     assert metadata.variables[0].name == "Psi"
-    assert metadata.variables[4].name == "rho"
+    assert metadata.variables[4].name == "Variable 5"
+
+
+def test_model600_layout_maps_configured_extension_variables(jorek_file: Path) -> None:
+    layout = "model600-tite0-vpar1-rho1-neutrals0-impurities1"
+    with h5py.File(jorek_file, "a") as h5file:
+        original_values = np.asarray(h5file["values"][()])
+        del h5file["values"]
+        values = np.zeros((8, 4, 1, 4), dtype=np.float64)
+        values[:5, :, :, :] = original_values
+        h5file.create_dataset("values", data=values)
+        h5file["n_var"][()] = 8
+
+    metadata = JOREKReader(jorek_file, variable_layout=layout).get_metadata()
+
+    assert [variable.name for variable in metadata.variables] == [
+        "Psi",
+        "u",
+        "zj",
+        "w",
+        "rho",
+        "T",
+        "Vpar",
+        "rhoimp",
+    ]
+    assert metadata.variable_layout == layout
+
+
+def test_rejects_incompatible_model600_layout(jorek_file: Path) -> None:
+    with pytest.raises(ValueError, match="requires 8 variables"):
+        JOREKReader(
+            jorek_file,
+            variable_layout="model600-tite0-vpar1-rho1-neutrals0-impurities1",
+        ).get_metadata()
 
 
 def test_reconstructs_cubic_poloidal_field(jorek_file: Path) -> None:
@@ -70,6 +103,26 @@ def test_reconstructs_cubic_poloidal_field(jorek_file: Path) -> None:
     np.testing.assert_allclose(mesh.r[[0, 2, 6, 8]], [1.0, 1.0, 2.0, 2.0])
     np.testing.assert_allclose(mesh.z[[0, 2, 6, 8]], [-1.0, 1.0, -1.0, 1.0])
     np.testing.assert_allclose(mesh.values[[0, 2, 6, 8]], [10.0, 40.0, 20.0, 30.0])
+
+
+def test_removes_degenerate_triangles_at_the_axis(jorek_file: Path) -> None:
+    with h5py.File(jorek_file, "a") as h5file:
+        coordinates = np.asarray(h5file["x"][()])
+        coordinates[1, 0, 3] = coordinates[1, 0, 0]
+        h5file["x"][...] = coordinates
+
+    mesh = JOREKReader(jorek_file).read_field_mesh(1, subdivisions=3)
+
+    assert mesh.triangles.shape == (6, 3)
+    points = np.column_stack((mesh.r, mesh.z))
+    triangles = points[mesh.triangles]
+    twice_area = (
+        (triangles[:, 1, 0] - triangles[:, 0, 0])
+        * (triangles[:, 2, 1] - triangles[:, 0, 1])
+        - (triangles[:, 1, 1] - triangles[:, 0, 1])
+        * (triangles[:, 2, 0] - triangles[:, 0, 0])
+    )
+    assert np.all(np.abs(twice_area) > 1e-14)
 
 
 def test_rejects_meshes_that_exceed_the_sample_point_budget(jorek_file: Path) -> None:
