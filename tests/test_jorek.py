@@ -116,12 +116,9 @@ def test_removes_degenerate_triangles_at_the_axis(jorek_file: Path) -> None:
     assert mesh.triangles.shape == (6, 3)
     points = np.column_stack((mesh.r, mesh.z))
     triangles = points[mesh.triangles]
-    twice_area = (
-        (triangles[:, 1, 0] - triangles[:, 0, 0])
-        * (triangles[:, 2, 1] - triangles[:, 0, 1])
-        - (triangles[:, 1, 1] - triangles[:, 0, 1])
-        * (triangles[:, 2, 0] - triangles[:, 0, 0])
-    )
+    twice_area = (triangles[:, 1, 0] - triangles[:, 0, 0]) * (
+        triangles[:, 2, 1] - triangles[:, 0, 1]
+    ) - (triangles[:, 1, 1] - triangles[:, 0, 1]) * (triangles[:, 2, 0] - triangles[:, 0, 0])
     assert np.all(np.abs(twice_area) > 1e-14)
 
 
