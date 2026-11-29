@@ -70,6 +70,7 @@ class DatasetViewer(QWidget):
     """Show information and bounded previews for the selected HDF5 object."""
 
     dataset_loaded = Signal()
+    preview_loaded = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -516,6 +517,7 @@ class DatasetViewer(QWidget):
             suffix = " — slice " + ", ".join(str(index) for index in indices)
         self._plot_title = (self._dataset_path or "Dataset") + suffix
         self._refresh_plot()
+        self.preview_loaded.emit()
 
     def _refresh_plot(self, *_args) -> None:
         if self._last_values is None:
