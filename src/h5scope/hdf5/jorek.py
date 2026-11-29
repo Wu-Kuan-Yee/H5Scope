@@ -406,10 +406,9 @@ class JOREKReader:
         point_a = triangle_points[:, 0]
         point_b = triangle_points[:, 1]
         point_c = triangle_points[:, 2]
-        twice_area = (
-            (all_r[point_b] - all_r[point_a]) * (all_z[point_c] - all_z[point_a])
-            - (all_z[point_b] - all_z[point_a]) * (all_r[point_c] - all_r[point_a])
-        )
+        twice_area = (all_r[point_b] - all_r[point_a]) * (all_z[point_c] - all_z[point_a]) - (
+            all_z[point_b] - all_z[point_a]
+        ) * (all_r[point_c] - all_r[point_a])
         mesh_scale = max(float(np.ptp(all_r)), float(np.ptp(all_z)), np.finfo(float).tiny)
         area_tolerance = 64.0 * np.finfo(float).eps * mesh_scale**2
         all_triangles = all_triangles[np.abs(twice_area) > area_tolerance]
