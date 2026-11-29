@@ -129,11 +129,13 @@ class JOREKViewer(QWidget):
             return
 
         self._metadata = metadata
+        self.variable_combo.blockSignals(True)
         for variable in metadata.variables:
             self.variable_combo.addItem(
                 f"{variable.index}: {variable.name}",
                 variable.index,
             )
+        self.variable_combo.blockSignals(False)
 
         time_text = "not recorded" if metadata.time is None else f"{metadata.time:.8g}"
         self.status_label.setText(
