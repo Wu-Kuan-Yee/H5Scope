@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any, Literal
 
 import h5py
@@ -48,6 +49,27 @@ class DatasetMetadata:
     statistics_note: str
 
 
+@dataclass(frozen=True, slots=True)
+class DatasetSlice:
+    """A bounded one- or two-dimensional view of a dataset."""
+
+    values: np.ndarray
+    x_axis: int | None
+    y_axis: int | None
+    x_indices: np.ndarray
+    y_indices: np.ndarray | None
+    fixed_indices: tuple[tuple[int, int], ...]
+
+    @property
+    def nbytes(self) -> int:
+        """Approximate memory occupied by the result and its coordinate indices."""
+
+        total = int(self.values.nbytes + self.x_indices.nbytes)
+        if self.y_indices is not None:
+            total += int(self.y_indices.nbytes)
+        return total
+
+
 def normalize_object_path(path: str) -> str:
     """Return an absolute HDF5 object path using POSIX separators."""
 
@@ -82,12 +104,19 @@ def _sampling_step(length: int, maximum: int) -> int:
     return max(1, math.ceil(length / maximum))
 
 
-class HDF5Reader:
-    """A small, read-only HDF5 reader that opens files only for each operation.
+def _normalise_axis(axis: int, ndim: int) -> int:
+    normalized = axis + ndim if axis < 0 else axis
+    if normalized < 0 or normalized >= ndim:
+        raise IndexError(f"Axis {axis} is out of range for a {ndim}-dimensional dataset")
+    return normalized
 
-    Avoiding persistent file handles makes it easier for callers to close or
-    replace files outside the application and keeps the reader straightforward
-    to use from multiple UI components.
+
+class HDF5Reader:
+    """A read-only reader that opens files only for each operation.
+
+    No h5py file, group, or dataset handles escape an operation. This makes
+    readers safe to create inside background tasks and avoids keeping files
+    locked while the user browses the interface.
     """
 
     def __init__(self, filename: str | Path) -> None:
@@ -113,13 +142,7 @@ class HDF5Reader:
                 child = obj[name]
                 child_path = f"/{name}" if normalized_path == "/" else f"{normalized_path}/{name}"
                 if isinstance(child, h5py.Group):
-                    children.append(
-                        HDF5ObjectInfo(
-                            path=child_path,
-                            name=name,
-                            kind="group",
-                        )
-                    )
+                    children.append(HDF5ObjectInfo(path=child_path, name=name, kind="group"))
                 elif isinstance(child, h5py.Dataset):
                     children.append(
                         HDF5ObjectInfo(
@@ -150,7 +173,7 @@ class HDF5Reader:
         *,
         statistics_limit: int = 1_000_000,
     ) -> DatasetMetadata:
-        """Read dataset metadata and calculate statistics for reasonably small arrays."""
+        """Read metadata and calculate statistics only for bounded numeric arrays."""
 
         normalized_path = normalize_object_path(dataset_path)
         if statistics_limit < 0:
@@ -213,19 +236,20 @@ class HDF5Reader:
                 statistics_note=statistics_note,
             )
 
-    def read_dataset_preview(
+    def read_dataset_slice(
         self,
         dataset_path: str,
         *,
-        leading_indices: tuple[int, ...] = (),
-        max_points_per_axis: int = 512,
-    ) -> np.ndarray:
-        """Read a bounded preview of a dataset.
+        x_axis: int | None = -1,
+        y_axis: int | None = None,
+        fixed_indices: Mapping[int, int] | None = None,
+        max_points_per_axis: int = 1024,
+    ) -> DatasetSlice:
+        """Read a bounded 1-D line or 2-D plane using HDF5 hyperslab selection.
 
-        Scalars are returned as zero-dimensional arrays. One-dimensional
-        datasets are sampled along their only axis. For datasets with two or
-        more dimensions, the last two axes are returned as a 2-D slice and
-        each preceding axis is selected by leading_indices.
+        The user may choose any two axes for display. Every other axis is fixed
+        at the supplied index (default zero). Returned 2-D values are always
+        arranged as (y, x), independent of the original axis order.
         """
 
         normalized_path = normalize_object_path(dataset_path)
@@ -239,40 +263,120 @@ class HDF5Reader:
 
             shape = tuple(dataset.shape)
             ndim = len(shape)
-
             if ndim == 0:
-                if leading_indices:
-                    raise ValueError("Scalar datasets do not accept slice indices")
-                return np.asarray(dataset[()])
-
-            if ndim == 1:
-                if leading_indices:
-                    raise ValueError("One-dimensional datasets do not accept leading indices")
-                step = _sampling_step(shape[0], max_points_per_axis)
-                return np.asarray(dataset[slice(0, shape[0], step)])
-
-            expected_indices = ndim - 2
-            if len(leading_indices) != expected_indices:
-                raise ValueError(
-                    f"Expected {expected_indices} leading indices, received {len(leading_indices)}"
+                if x_axis is not None or y_axis is not None or fixed_indices:
+                    raise ValueError("Scalar datasets do not accept axis selections")
+                return DatasetSlice(
+                    values=np.asarray(dataset[()]),
+                    x_axis=None,
+                    y_axis=None,
+                    x_indices=np.asarray([], dtype=np.int64),
+                    y_indices=None,
+                    fixed_indices=(),
                 )
 
-            selection: list[int | slice] = []
-            for axis, (index, length) in enumerate(zip(leading_indices, shape[:-2])):
-                if length == 0:
-                    raise ValueError(f"Axis {axis} is empty and cannot be indexed")
-                if index < 0 or index >= length:
-                    raise IndexError(
-                        f"Index {index} is out of range for axis {axis} of length {length}"
-                    )
-                selection.append(int(index))
+            if x_axis is None:
+                raise ValueError("A non-scalar dataset requires an x axis")
+            x_axis = _normalise_axis(x_axis, ndim)
+            if y_axis is not None:
+                y_axis = _normalise_axis(y_axis, ndim)
+                if y_axis == x_axis:
+                    raise ValueError("The x and y axes must be different")
 
-            row_step = _sampling_step(shape[-2], max_points_per_axis)
-            column_step = _sampling_step(shape[-1], max_points_per_axis)
-            selection.extend(
-                [
-                    slice(0, shape[-2], row_step),
-                    slice(0, shape[-1], column_step),
-                ]
+            selected_axes = {x_axis}
+            if y_axis is not None:
+                selected_axes.add(y_axis)
+
+            fixed = {
+                _normalise_axis(axis, ndim): int(index)
+                for axis, index in (fixed_indices or {}).items()
+            }
+            for axis in fixed:
+                if axis in selected_axes:
+                    raise ValueError(f"Axis {axis} is selected for display")
+
+            selection: list[int | slice] = []
+            x_step = _sampling_step(shape[x_axis], max_points_per_axis)
+            y_step = (
+                _sampling_step(shape[y_axis], max_points_per_axis) if y_axis is not None else None
             )
-            return np.asarray(dataset[tuple(selection)])
+
+            for axis, length in enumerate(shape):
+                if axis == x_axis:
+                    selection.append(slice(0, length, x_step))
+                elif axis == y_axis:
+                    selection.append(slice(0, length, y_step))
+                else:
+                    if length == 0:
+                        raise ValueError(f"Axis {axis} is empty and cannot be fixed to an index")
+                    index = fixed.get(axis, 0)
+                    if index < 0 or index >= length:
+                        raise IndexError(
+                            f"Index {index} is out of range for axis {axis} of length {length}"
+                        )
+                    fixed[axis] = index
+                    selection.append(index)
+
+            values = np.asarray(dataset[tuple(selection)])
+            x_indices = np.arange(0, shape[x_axis], x_step, dtype=np.int64)
+            y_indices = (
+                np.arange(0, shape[y_axis], y_step, dtype=np.int64) if y_axis is not None else None
+            )
+
+            if y_axis is not None and sorted(selected_axes) == [x_axis, y_axis]:
+                values = values.T
+
+            return DatasetSlice(
+                values=values,
+                x_axis=x_axis,
+                y_axis=y_axis,
+                x_indices=x_indices,
+                y_indices=y_indices,
+                fixed_indices=tuple(sorted(fixed.items())),
+            )
+
+    def read_dataset_preview(
+        self,
+        dataset_path: str,
+        *,
+        leading_indices: tuple[int, ...] = (),
+        max_points_per_axis: int = 512,
+    ) -> np.ndarray:
+        """Read a bounded preview, preserving the original simple preview API."""
+
+        normalized_path = normalize_object_path(dataset_path)
+        with h5py.File(self.path, "r") as h5file:
+            dataset = h5file[normalized_path]
+            if not isinstance(dataset, h5py.Dataset):
+                raise TypeError(f"{normalized_path} is not an HDF5 dataset")
+            ndim = dataset.ndim
+
+        if ndim == 0:
+            return self.read_dataset_slice(
+                normalized_path,
+                x_axis=None,
+                y_axis=None,
+                max_points_per_axis=max_points_per_axis,
+            ).values
+        if ndim == 1:
+            if leading_indices:
+                raise ValueError("One-dimensional datasets do not accept leading indices")
+            return self.read_dataset_slice(
+                normalized_path,
+                x_axis=0,
+                max_points_per_axis=max_points_per_axis,
+            ).values
+
+        expected_indices = ndim - 2
+        if len(leading_indices) != expected_indices:
+            raise ValueError(
+                f"Expected {expected_indices} leading indices, received {len(leading_indices)}"
+            )
+        fixed = {axis: index for axis, index in enumerate(leading_indices)}
+        return self.read_dataset_slice(
+            normalized_path,
+            x_axis=ndim - 1,
+            y_axis=ndim - 2,
+            fixed_indices=fixed,
+            max_points_per_axis=max_points_per_axis,
+        ).values

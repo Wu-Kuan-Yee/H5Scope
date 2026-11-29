@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -21,8 +23,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from h5scope.hdf5 import DatasetMetadata, HDF5Reader
+from h5scope.hdf5 import DatasetMetadata, DatasetSlice, HDF5DataService, HDF5Reader
 
+from .async_tasks import AsyncTaskPool, TaskHandle
+from .jorek_viewer import JOREKViewer
 from .plot_canvas import NavigationToolbar2QT, PlotCanvas
 
 
@@ -65,11 +69,24 @@ def _format_cell(value: Any) -> str:
 class DatasetViewer(QWidget):
     """Show information and bounded previews for the selected HDF5 object."""
 
+    dataset_loaded = Signal()
+    preview_loaded = Signal()
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._reader: HDF5Reader | None = None
         self._dataset_path: str | None = None
         self._slice_controls: list[QSpinBox] = []
+        self._fixed_controls: dict[int, QSpinBox] = {}
+        self._x_axis_combo: QComboBox | None = None
+        self._y_axis_combo: QComboBox | None = None
+        self._tasks = AsyncTaskPool(self, max_workers=2)
+        self._active_task: TaskHandle | None = None
+        self._last_values: np.ndarray | None = None
+        self._last_slice: DatasetSlice | None = None
+        self._metadata: DatasetMetadata | None = None
+        self._data_service = HDF5DataService(cache_bytes=128 * 1024 * 1024)
+        self._plot_title = ""
 
         layout = QVBoxLayout(self)
         self.heading = QLabel("Select a group or dataset")
@@ -112,11 +129,27 @@ class DatasetViewer(QWidget):
 
         plot_page = QWidget()
         plot_layout = QVBoxLayout(plot_page)
+        plot_controls = QHBoxLayout()
+        plot_controls.addWidget(QLabel("Plot type:"))
+        self.plot_kind_combo = QComboBox()
+        self.plot_kind_combo.addItem("Automatic", "auto")
+        self.plot_kind_combo.addItem("Heatmap", "heatmap")
+        self.plot_kind_combo.addItem("Contour lines", "contour")
+        self.plot_kind_combo.addItem("Filled contours", "contourf")
+        self.plot_kind_combo.addItem("3D surface", "surface")
+        self.plot_kind_combo.currentIndexChanged.connect(self._refresh_plot)
+        plot_controls.addWidget(self.plot_kind_combo)
+        plot_controls.addStretch(1)
+        plot_layout.addLayout(plot_controls)
         self.plot_canvas = PlotCanvas()
         self.plot_toolbar = NavigationToolbar2QT(self.plot_canvas, self)
         plot_layout.addWidget(self.plot_toolbar)
         plot_layout.addWidget(self.plot_canvas, 1)
         self.tabs.addTab(plot_page, "Plot")
+
+        self.jorek_viewer = JOREKViewer()
+        self.jorek_tab_index = self.tabs.addTab(self.jorek_viewer, "JOREK")
+        self.tabs.setTabEnabled(self.jorek_tab_index, False)
 
         self._set_dataset_tabs_enabled(False)
         self.show_empty()
@@ -135,8 +168,23 @@ class DatasetViewer(QWidget):
         self.tabs.setTabEnabled(1, enabled)
         self.tabs.setTabEnabled(3, enabled)
 
+    def _cancel_active_task(self) -> None:
+        if self._active_task is not None:
+            self._tasks.cancel(self._active_task)
+            self._active_task = None
+
+    def set_jorek_file(self, filename: str | Path | None) -> None:
+        """Enable the JOREK-specific field viewer for a recognized restart file."""
+
+        enabled = filename is not None
+        self.tabs.setTabEnabled(self.jorek_tab_index, enabled)
+        self.jorek_viewer.set_file(filename)
+
     def _clear_slice_controls(self) -> None:
         self._slice_controls = []
+        self._fixed_controls = {}
+        self._x_axis_combo = None
+        self._y_axis_combo = None
         while self.slice_controls_layout.count():
             item = self.slice_controls_layout.takeAt(0)
             widget = item.widget()
@@ -188,9 +236,16 @@ class DatasetViewer(QWidget):
                 )
 
     def show_empty(self) -> None:
+        self._cancel_active_task()
         self._reader = None
         self._dataset_path = None
+        self._last_values = None
+        self._last_slice = None
+        self._metadata = None
+        self._data_service.clear()
+        self._plot_title = ""
         self._clear_slice_controls()
+        self.set_jorek_file(None)
         self.heading.setText("H5Scope")
         self.overview.setPlainText(
             "Open an HDF5 file to browse its groups and datasets.\n\n"
@@ -206,6 +261,11 @@ class DatasetViewer(QWidget):
         self.tabs.setCurrentIndex(0)
 
     def show_group(self, reader: HDF5Reader, object_path: str) -> None:
+        self._cancel_active_task()
+        self._last_values = None
+        self._last_slice = None
+        self._metadata = None
+        self._plot_title = ""
         children = reader.list_children(object_path)
         attributes = reader.get_attributes(object_path)
         self._reader = reader
@@ -231,16 +291,44 @@ class DatasetViewer(QWidget):
         self.tabs.setCurrentIndex(0)
 
     def show_dataset(self, reader: HDF5Reader, dataset_path: str) -> None:
-        metadata = reader.get_dataset_metadata(dataset_path)
+        self._cancel_active_task()
         self._reader = reader
         self._dataset_path = dataset_path
+        self._last_values = None
+        self._last_slice = None
+        self._metadata = None
+        self._plot_title = dataset_path
         self.heading.setText(dataset_path)
-        self._populate_attributes(metadata.attributes)
-        self.overview.setPlainText(self._format_metadata(metadata))
-        self._configure_slice_controls(metadata)
+        self.overview.setPlainText("Loading dataset metadata and preview…")
+        self.attributes_table.setRowCount(0)
+        self.data_table.setRowCount(0)
+        self.data_table.setColumnCount(0)
+        self.data_note.setText("Reading dataset in the background…")
+        self.plot_canvas.show_message("Reading dataset preview…")
         self._set_dataset_tabs_enabled(True)
         self.tabs.setCurrentIndex(1)
-        self._refresh_preview()
+
+        def load_dataset():
+            metadata = reader.get_dataset_metadata(dataset_path)
+            ndim = len(metadata.shape)
+            indices = tuple(0 for _ in metadata.shape[:-2]) if ndim > 2 else ()
+            fixed_indices = dict(enumerate(indices))
+            x_axis = ndim - 1 if ndim else None
+            y_axis = ndim - 2 if ndim >= 2 else None
+            values = self._data_service.read_dataset_slice(
+                reader.path,
+                dataset_path,
+                x_axis=x_axis,
+                y_axis=y_axis,
+                fixed_indices=fixed_indices,
+                max_points_per_axis=512,
+            )
+            return metadata, values, indices
+
+        handle = self._tasks.submit(load_dataset)
+        self._active_task = handle
+        handle.signals.finished.connect(self._initial_dataset_loaded)
+        handle.signals.failed.connect(self._async_failed)
 
     @staticmethod
     def _format_metadata(metadata: DatasetMetadata) -> str:
@@ -277,46 +365,185 @@ class DatasetViewer(QWidget):
         return "\n".join(lines)
 
     def _configure_slice_controls(self, metadata: DatasetMetadata) -> None:
-        self._clear_slice_controls()
-        if len(metadata.shape) < 3:
+        self._metadata = metadata
+        ndim = len(metadata.shape)
+        if ndim == 0:
+            self._clear_slice_controls()
             return
+        self._build_slice_controls(
+            metadata,
+            x_axis=ndim - 1,
+            y_axis=ndim - 2 if ndim >= 2 else None,
+            fixed_indices={},
+        )
 
-        for axis, length in enumerate(metadata.shape[:-2]):
-            label = QLabel(f"Axis {axis}:")
+    def _build_slice_controls(
+        self,
+        metadata: DatasetMetadata,
+        *,
+        x_axis: int,
+        y_axis: int | None,
+        fixed_indices: dict[int, int],
+    ) -> None:
+        self._clear_slice_controls()
+        ndim = len(metadata.shape)
+
+        self.slice_controls_layout.addWidget(QLabel("X axis:"))
+        self._x_axis_combo = QComboBox()
+        for axis, length in enumerate(metadata.shape):
+            self._x_axis_combo.addItem(f"{axis} ({length})", axis)
+        self._x_axis_combo.setCurrentIndex(x_axis)
+        self._x_axis_combo.currentIndexChanged.connect(self._axis_selection_changed)
+        self.slice_controls_layout.addWidget(self._x_axis_combo)
+
+        if ndim >= 2:
+            self.slice_controls_layout.addWidget(QLabel("Y axis:"))
+            self._y_axis_combo = QComboBox()
+            for axis, length in enumerate(metadata.shape):
+                self._y_axis_combo.addItem(f"{axis} ({length})", axis)
+            self._y_axis_combo.setCurrentIndex(int(y_axis))
+            self._y_axis_combo.currentIndexChanged.connect(self._axis_selection_changed)
+            self.slice_controls_layout.addWidget(self._y_axis_combo)
+
+        selected_axes = {x_axis}
+        if y_axis is not None:
+            selected_axes.add(y_axis)
+
+        for axis, length in enumerate(metadata.shape):
+            if axis in selected_axes:
+                continue
+            label = QLabel(f"Index {axis}:")
             spin = QSpinBox()
             spin.setRange(0, max(0, length - 1))
+            spin.setValue(min(max(0, fixed_indices.get(axis, 0)), max(0, length - 1)))
             spin.setEnabled(length > 0)
             spin.setToolTip(f"Select an index along axis {axis} (length {length}).")
             spin.valueChanged.connect(lambda _value: self._refresh_preview())
             self.slice_controls_layout.addWidget(label)
             self.slice_controls_layout.addWidget(spin)
             self._slice_controls.append(spin)
+            self._fixed_controls[axis] = spin
 
         self.slice_controls_layout.addStretch(1)
-        self.slice_controls_widget.setVisible(bool(self._slice_controls))
+        self.slice_controls_widget.setVisible(True)
+
+    def _axis_selection_changed(self, *_args) -> None:
+        if self._metadata is None or self._x_axis_combo is None:
+            return
+        ndim = len(self._metadata.shape)
+        x_axis = int(self._x_axis_combo.currentData())
+        y_axis = int(self._y_axis_combo.currentData()) if self._y_axis_combo is not None else None
+        if y_axis == x_axis:
+            y_axis = (y_axis + 1) % ndim
+        fixed_indices = {axis: control.value() for axis, control in self._fixed_controls.items()}
+        self._build_slice_controls(
+            self._metadata,
+            x_axis=x_axis,
+            y_axis=y_axis,
+            fixed_indices=fixed_indices,
+        )
+        self._refresh_preview()
+
+    def _initial_dataset_loaded(self, task_id: int, result: object) -> None:
+        if self._active_task is None or task_id != self._active_task.task_id:
+            return
+        self._active_task = None
+        metadata, values, indices = result
+        if not isinstance(metadata, DatasetMetadata) or not isinstance(values, DatasetSlice):
+            self._async_failed(task_id, "Unexpected dataset metadata or slice result.")
+            return
+        self._metadata = metadata
+        self._populate_attributes(metadata.attributes)
+        self.overview.setPlainText(self._format_metadata(metadata))
+        self._configure_slice_controls(metadata)
+        self._display_preview(values, indices)
+        self.dataset_loaded.emit()
 
     def _refresh_preview(self) -> None:
         if self._reader is None or self._dataset_path is None:
             return
 
-        indices = tuple(control.value() for control in self._slice_controls)
-        try:
-            values = self._reader.read_dataset_preview(
-                self._dataset_path,
-                leading_indices=indices,
-                max_points_per_axis=512,
-            )
-        except (OSError, KeyError, IndexError, TypeError, ValueError) as error:
-            self.data_note.setText(f"Unable to read this dataset slice: {error}")
-            self.plot_canvas.show_message("The selected dataset slice could not be read.")
+        self._cancel_active_task()
+        reader = self._reader
+        metadata = self._metadata
+        dataset_path = self._dataset_path
+        if metadata is None:
             return
+        x_axis = int(self._x_axis_combo.currentData()) if self._x_axis_combo is not None else None
+        y_axis = int(self._y_axis_combo.currentData()) if self._y_axis_combo is not None else None
+        fixed_indices = {axis: control.value() for axis, control in self._fixed_controls.items()}
+        indices = tuple(fixed_indices[axis] for axis in sorted(fixed_indices))
+        self.data_note.setText("Reading selected slice in the background…")
+        handle = self._tasks.submit(
+            lambda: (
+                self._data_service.read_dataset_slice(
+                    reader.path,
+                    dataset_path,
+                    x_axis=x_axis,
+                    y_axis=y_axis,
+                    fixed_indices=fixed_indices,
+                    max_points_per_axis=512,
+                ),
+                indices,
+            )
+        )
+        self._active_task = handle
+        handle.signals.finished.connect(self._preview_loaded)
+        handle.signals.failed.connect(self._async_failed)
 
-        self._populate_data_table(values)
+    def _preview_loaded(self, task_id: int, result: object) -> None:
+        if self._active_task is None or task_id != self._active_task.task_id:
+            return
+        self._active_task = None
+        values, indices = result
+        self._display_preview(values, indices)
+
+    def _display_preview(self, slice_data: DatasetSlice, indices: tuple[int, ...]) -> None:
+        self._last_values = np.asarray(slice_data.values)
+        self._populate_data_table(self._last_values)
+        if slice_data.x_axis is None:
+            axes_text = "scalar dataset"
+        elif slice_data.y_axis is None:
+            axes_text = f"X axis {slice_data.x_axis}"
+        else:
+            axes_text = f"X axis {slice_data.x_axis}, Y axis {slice_data.y_axis}"
+        self._last_slice = slice_data
         self.data_note.setText(
-            "Preview is sampled to at most 512 points per displayed axis. "
+            f"Preview uses {axes_text}; at most 512 points are sampled per displayed axis. "
             "The table shows at most 100 rows and 30 columns."
         )
         suffix = ""
         if indices:
             suffix = " — slice " + ", ".join(str(index) for index in indices)
-        self.plot_canvas.plot_array(values, title=self._dataset_path + suffix)
+        self._plot_title = (self._dataset_path or "Dataset") + suffix
+        self._refresh_plot()
+        self.preview_loaded.emit()
+
+    def _refresh_plot(self, *_args) -> None:
+        if self._last_values is None:
+            return
+        slice_data = self._last_slice
+        self.plot_canvas.plot_array(
+            self._last_values,
+            title=self._plot_title,
+            plot_kind=str(self.plot_kind_combo.currentData()),
+            x_values=slice_data.x_indices if slice_data is not None else None,
+            y_values=slice_data.y_indices if slice_data is not None else None,
+            x_label=(
+                f"Axis {slice_data.x_axis} index"
+                if slice_data is not None and slice_data.x_axis is not None
+                else "Sample index"
+            ),
+            y_label=(
+                f"Axis {slice_data.y_axis} index"
+                if slice_data is not None and slice_data.y_axis is not None
+                else "Value"
+            ),
+        )
+
+    def _async_failed(self, task_id: int, message: str) -> None:
+        if self._active_task is None or task_id != self._active_task.task_id:
+            return
+        self._active_task = None
+        self.data_note.setText(f"Unable to read this dataset: {message}")
+        self.plot_canvas.show_message("The selected dataset could not be read.\n\n" + message)
