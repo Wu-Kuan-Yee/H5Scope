@@ -6,9 +6,10 @@ import math
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -23,6 +24,8 @@ from PySide6.QtWidgets import (
 
 from h5scope.hdf5 import DatasetMetadata, HDF5Reader
 
+from .async_tasks import AsyncTaskPool, TaskHandle
+from .jorek_viewer import JOREKViewer
 from .plot_canvas import NavigationToolbar2QT, PlotCanvas
 
 
@@ -65,11 +68,17 @@ def _format_cell(value: Any) -> str:
 class DatasetViewer(QWidget):
     """Show information and bounded previews for the selected HDF5 object."""
 
+    dataset_loaded = Signal()
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._reader: HDF5Reader | None = None
         self._dataset_path: str | None = None
         self._slice_controls: list[QSpinBox] = []
+        self._tasks = AsyncTaskPool(self, max_workers=2)
+        self._active_task: TaskHandle | None = None
+        self._last_values: np.ndarray | None = None
+        self._plot_title = ""
 
         layout = QVBoxLayout(self)
         self.heading = QLabel("Select a group or dataset")
@@ -112,11 +121,27 @@ class DatasetViewer(QWidget):
 
         plot_page = QWidget()
         plot_layout = QVBoxLayout(plot_page)
+        plot_controls = QHBoxLayout()
+        plot_controls.addWidget(QLabel("Plot type:"))
+        self.plot_kind_combo = QComboBox()
+        self.plot_kind_combo.addItem("Automatic", "auto")
+        self.plot_kind_combo.addItem("Heatmap", "heatmap")
+        self.plot_kind_combo.addItem("Contour lines", "contour")
+        self.plot_kind_combo.addItem("Filled contours", "contourf")
+        self.plot_kind_combo.addItem("3D surface", "surface")
+        self.plot_kind_combo.currentIndexChanged.connect(self._refresh_plot)
+        plot_controls.addWidget(self.plot_kind_combo)
+        plot_controls.addStretch(1)
+        plot_layout.addLayout(plot_controls)
         self.plot_canvas = PlotCanvas()
         self.plot_toolbar = NavigationToolbar2QT(self.plot_canvas, self)
         plot_layout.addWidget(self.plot_toolbar)
         plot_layout.addWidget(self.plot_canvas, 1)
         self.tabs.addTab(plot_page, "Plot")
+
+        self.jorek_viewer = JOREKViewer()
+        self.jorek_tab_index = self.tabs.addTab(self.jorek_viewer, "JOREK")
+        self.tabs.setTabEnabled(self.jorek_tab_index, False)
 
         self._set_dataset_tabs_enabled(False)
         self.show_empty()
@@ -134,6 +159,18 @@ class DatasetViewer(QWidget):
     def _set_dataset_tabs_enabled(self, enabled: bool) -> None:
         self.tabs.setTabEnabled(1, enabled)
         self.tabs.setTabEnabled(3, enabled)
+
+    def _cancel_active_task(self) -> None:
+        if self._active_task is not None:
+            self._tasks.cancel(self._active_task)
+            self._active_task = None
+
+    def set_jorek_file(self, filename: str | Path | None) -> None:
+        """Enable the JOREK-specific field viewer for a recognized restart file."""
+
+        enabled = filename is not None
+        self.tabs.setTabEnabled(self.jorek_tab_index, enabled)
+        self.jorek_viewer.set_file(filename)
 
     def _clear_slice_controls(self) -> None:
         self._slice_controls = []
@@ -188,9 +225,13 @@ class DatasetViewer(QWidget):
                 )
 
     def show_empty(self) -> None:
+        self._cancel_active_task()
         self._reader = None
         self._dataset_path = None
+        self._last_values = None
+        self._plot_title = ""
         self._clear_slice_controls()
+        self.set_jorek_file(None)
         self.heading.setText("H5Scope")
         self.overview.setPlainText(
             "Open an HDF5 file to browse its groups and datasets.\n\n"
@@ -206,6 +247,9 @@ class DatasetViewer(QWidget):
         self.tabs.setCurrentIndex(0)
 
     def show_group(self, reader: HDF5Reader, object_path: str) -> None:
+        self._cancel_active_task()
+        self._last_values = None
+        self._plot_title = ""
         children = reader.list_children(object_path)
         attributes = reader.get_attributes(object_path)
         self._reader = reader
@@ -231,16 +275,35 @@ class DatasetViewer(QWidget):
         self.tabs.setCurrentIndex(0)
 
     def show_dataset(self, reader: HDF5Reader, dataset_path: str) -> None:
-        metadata = reader.get_dataset_metadata(dataset_path)
+        self._cancel_active_task()
         self._reader = reader
         self._dataset_path = dataset_path
+        self._last_values = None
+        self._plot_title = dataset_path
         self.heading.setText(dataset_path)
-        self._populate_attributes(metadata.attributes)
-        self.overview.setPlainText(self._format_metadata(metadata))
-        self._configure_slice_controls(metadata)
+        self.overview.setPlainText("Loading dataset metadata and preview…")
+        self.attributes_table.setRowCount(0)
+        self.data_table.setRowCount(0)
+        self.data_table.setColumnCount(0)
+        self.data_note.setText("Reading dataset in the background…")
+        self.plot_canvas.show_message("Reading dataset preview…")
         self._set_dataset_tabs_enabled(True)
         self.tabs.setCurrentIndex(1)
-        self._refresh_preview()
+
+        def load_dataset():
+            metadata = reader.get_dataset_metadata(dataset_path)
+            indices = tuple(0 for _ in metadata.shape[:-2]) if len(metadata.shape) > 2 else ()
+            values = reader.read_dataset_preview(
+                dataset_path,
+                leading_indices=indices,
+                max_points_per_axis=512,
+            )
+            return metadata, values, indices
+
+        handle = self._tasks.submit(load_dataset)
+        self._active_task = handle
+        handle.signals.finished.connect(self._initial_dataset_loaded)
+        handle.signals.failed.connect(self._async_failed)
 
     @staticmethod
     def _format_metadata(metadata: DatasetMetadata) -> str:
@@ -295,23 +358,53 @@ class DatasetViewer(QWidget):
         self.slice_controls_layout.addStretch(1)
         self.slice_controls_widget.setVisible(bool(self._slice_controls))
 
+    def _initial_dataset_loaded(self, task_id: int, result: object) -> None:
+        if self._active_task is None or task_id != self._active_task.task_id:
+            return
+        self._active_task = None
+        metadata, values, indices = result
+        if not isinstance(metadata, DatasetMetadata):
+            self._async_failed(task_id, "Unexpected dataset metadata result.")
+            return
+        self._populate_attributes(metadata.attributes)
+        self.overview.setPlainText(self._format_metadata(metadata))
+        self._configure_slice_controls(metadata)
+        self._display_preview(values, indices)
+        self.dataset_loaded.emit()
+
     def _refresh_preview(self) -> None:
         if self._reader is None or self._dataset_path is None:
             return
 
         indices = tuple(control.value() for control in self._slice_controls)
-        try:
-            values = self._reader.read_dataset_preview(
-                self._dataset_path,
-                leading_indices=indices,
-                max_points_per_axis=512,
+        self._cancel_active_task()
+        reader = self._reader
+        dataset_path = self._dataset_path
+        self.data_note.setText("Reading selected slice in the background…")
+        handle = self._tasks.submit(
+            lambda: (
+                reader.read_dataset_preview(
+                    dataset_path,
+                    leading_indices=indices,
+                    max_points_per_axis=512,
+                ),
+                indices,
             )
-        except (OSError, KeyError, IndexError, TypeError, ValueError) as error:
-            self.data_note.setText(f"Unable to read this dataset slice: {error}")
-            self.plot_canvas.show_message("The selected dataset slice could not be read.")
-            return
+        )
+        self._active_task = handle
+        handle.signals.finished.connect(self._preview_loaded)
+        handle.signals.failed.connect(self._async_failed)
 
-        self._populate_data_table(values)
+    def _preview_loaded(self, task_id: int, result: object) -> None:
+        if self._active_task is None or task_id != self._active_task.task_id:
+            return
+        self._active_task = None
+        values, indices = result
+        self._display_preview(values, indices)
+
+    def _display_preview(self, values: np.ndarray, indices: tuple[int, ...]) -> None:
+        self._last_values = np.asarray(values)
+        self._populate_data_table(self._last_values)
         self.data_note.setText(
             "Preview is sampled to at most 512 points per displayed axis. "
             "The table shows at most 100 rows and 30 columns."
@@ -319,4 +412,21 @@ class DatasetViewer(QWidget):
         suffix = ""
         if indices:
             suffix = " — slice " + ", ".join(str(index) for index in indices)
-        self.plot_canvas.plot_array(values, title=self._dataset_path + suffix)
+        self._plot_title = (self._dataset_path or "Dataset") + suffix
+        self._refresh_plot()
+
+    def _refresh_plot(self, *_args) -> None:
+        if self._last_values is None:
+            return
+        self.plot_canvas.plot_array(
+            self._last_values,
+            title=self._plot_title,
+            plot_kind=str(self.plot_kind_combo.currentData()),
+        )
+
+    def _async_failed(self, task_id: int, message: str) -> None:
+        if self._active_task is None or task_id != self._active_task.task_id:
+            return
+        self._active_task = None
+        self.data_note.setText(f"Unable to read this dataset: {message}")
+        self.plot_canvas.show_message("The selected dataset could not be read.\n\n" + message)
