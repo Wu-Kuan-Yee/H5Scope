@@ -76,6 +76,9 @@ class DatasetViewer(QWidget):
         self._reader: HDF5Reader | None = None
         self._dataset_path: str | None = None
         self._slice_controls: list[QSpinBox] = []
+        self._fixed_controls: dict[int, QSpinBox] = {}
+        self._x_axis_combo: QComboBox | None = None
+        self._y_axis_combo: QComboBox | None = None
         self._tasks = AsyncTaskPool(self, max_workers=2)
         self._active_task: TaskHandle | None = None
         self._last_values: np.ndarray | None = None
@@ -177,6 +180,9 @@ class DatasetViewer(QWidget):
 
     def _clear_slice_controls(self) -> None:
         self._slice_controls = []
+        self._fixed_controls = {}
+        self._x_axis_combo = None
+        self._y_axis_combo = None
         while self.slice_controls_layout.count():
             item = self.slice_controls_layout.takeAt(0)
             widget = item.widget()
@@ -354,23 +360,90 @@ class DatasetViewer(QWidget):
         return "\n".join(lines)
 
     def _configure_slice_controls(self, metadata: DatasetMetadata) -> None:
-        self._clear_slice_controls()
-        if len(metadata.shape) < 3:
+        self._metadata = metadata
+        ndim = len(metadata.shape)
+        if ndim == 0:
+            self._clear_slice_controls()
             return
+        self._build_slice_controls(
+            metadata,
+            x_axis=ndim - 1,
+            y_axis=ndim - 2 if ndim >= 2 else None,
+            fixed_indices={},
+        )
 
-        for axis, length in enumerate(metadata.shape[:-2]):
-            label = QLabel(f"Axis {axis}:")
+    def _build_slice_controls(
+        self,
+        metadata: DatasetMetadata,
+        *,
+        x_axis: int,
+        y_axis: int | None,
+        fixed_indices: dict[int, int],
+    ) -> None:
+        self._clear_slice_controls()
+        ndim = len(metadata.shape)
+
+        self.slice_controls_layout.addWidget(QLabel("X axis:"))
+        self._x_axis_combo = QComboBox()
+        for axis, length in enumerate(metadata.shape):
+            self._x_axis_combo.addItem(f"{axis} ({length})", axis)
+        self._x_axis_combo.setCurrentIndex(x_axis)
+        self._x_axis_combo.currentIndexChanged.connect(self._axis_selection_changed)
+        self.slice_controls_layout.addWidget(self._x_axis_combo)
+
+        if ndim >= 2:
+            self.slice_controls_layout.addWidget(QLabel("Y axis:"))
+            self._y_axis_combo = QComboBox()
+            for axis, length in enumerate(metadata.shape):
+                self._y_axis_combo.addItem(f"{axis} ({length})", axis)
+            self._y_axis_combo.setCurrentIndex(int(y_axis))
+            self._y_axis_combo.currentIndexChanged.connect(self._axis_selection_changed)
+            self.slice_controls_layout.addWidget(self._y_axis_combo)
+
+        selected_axes = {x_axis}
+        if y_axis is not None:
+            selected_axes.add(y_axis)
+
+        for axis, length in enumerate(metadata.shape):
+            if axis in selected_axes:
+                continue
+            label = QLabel(f"Index {axis}:")
             spin = QSpinBox()
             spin.setRange(0, max(0, length - 1))
+            spin.setValue(min(max(0, fixed_indices.get(axis, 0)), max(0, length - 1)))
             spin.setEnabled(length > 0)
             spin.setToolTip(f"Select an index along axis {axis} (length {length}).")
             spin.valueChanged.connect(lambda _value: self._refresh_preview())
             self.slice_controls_layout.addWidget(label)
             self.slice_controls_layout.addWidget(spin)
             self._slice_controls.append(spin)
+            self._fixed_controls[axis] = spin
 
         self.slice_controls_layout.addStretch(1)
-        self.slice_controls_widget.setVisible(bool(self._slice_controls))
+        self.slice_controls_widget.setVisible(True)
+
+    def _axis_selection_changed(self, *_args) -> None:
+        if self._metadata is None or self._x_axis_combo is None:
+            return
+        ndim = len(self._metadata.shape)
+        x_axis = int(self._x_axis_combo.currentData())
+        y_axis = (
+            int(self._y_axis_combo.currentData())
+            if self._y_axis_combo is not None
+            else None
+        )
+        if y_axis == x_axis:
+            y_axis = (y_axis + 1) % ndim
+        fixed_indices = {
+            axis: control.value() for axis, control in self._fixed_controls.items()
+        }
+        self._build_slice_controls(
+            self._metadata,
+            x_axis=x_axis,
+            y_axis=y_axis,
+            fixed_indices=fixed_indices,
+        )
+        self._refresh_preview()
 
     def _initial_dataset_loaded(self, task_id: int, result: object) -> None:
         if self._active_task is None or task_id != self._active_task.task_id:
@@ -391,17 +464,26 @@ class DatasetViewer(QWidget):
         if self._reader is None or self._dataset_path is None:
             return
 
-        indices = tuple(control.value() for control in self._slice_controls)
         self._cancel_active_task()
         reader = self._reader
         metadata = self._metadata
         dataset_path = self._dataset_path
         if metadata is None:
             return
-        ndim = len(metadata.shape)
-        x_axis = ndim - 1 if ndim else None
-        y_axis = ndim - 2 if ndim >= 2 else None
-        fixed_indices = dict(enumerate(indices))
+        x_axis = (
+            int(self._x_axis_combo.currentData())
+            if self._x_axis_combo is not None
+            else None
+        )
+        y_axis = (
+            int(self._y_axis_combo.currentData())
+            if self._y_axis_combo is not None
+            else None
+        )
+        fixed_indices = {
+            axis: control.value() for axis, control in self._fixed_controls.items()
+        }
+        indices = tuple(fixed_indices[axis] for axis in sorted(fixed_indices))
         self.data_note.setText("Reading selected slice in the background…")
         handle = self._tasks.submit(
             lambda: (
