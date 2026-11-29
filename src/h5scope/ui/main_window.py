@@ -115,9 +115,7 @@ class MainWindow(QMainWindow):
             self.object_viewer.show_empty()
             return
 
-        self.object_viewer.set_jorek_file(
-            path if JOREKReader.is_jorek_file(path) else None
-        )
+        self.object_viewer.set_jorek_file(path if JOREKReader.is_jorek_file(path) else None)
         self.setWindowTitle(f"H5Scope — {path.name}")
         self.statusBar().showMessage(f"Opened {path.name}")
 
