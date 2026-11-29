@@ -155,9 +155,7 @@ class JOREKViewer(QWidget):
         reader = self._reader
         phi = math.radians(self.phi_spin.value())
         subdivisions = self.resolution_spin.value()
-        self.status_label.setText(
-            f"Interpolating variable {variable_index} at phi={phi:.5g} rad…"
-        )
+        self.status_label.setText(f"Interpolating variable {variable_index} at phi={phi:.5g} rad…")
         self.plot_canvas.show_message("Interpolating JOREK finite-element field…")
         handle = self._tasks.submit(
             lambda: reader.read_field_mesh(
@@ -198,6 +196,5 @@ class JOREKViewer(QWidget):
         self._active_task = None
         self.status_label.setText(f"JOREK operation failed: {message}")
         self.plot_canvas.show_message(
-            "This JOREK restart could not be reconstructed by the current visualizer.\n\n"
-            + message
+            "This JOREK restart could not be reconstructed by the current visualizer.\n\n" + message
         )
