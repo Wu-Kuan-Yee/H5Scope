@@ -82,6 +82,7 @@ class DatasetViewer(QWidget):
         self._tasks = AsyncTaskPool(self, max_workers=2)
         self._active_task: TaskHandle | None = None
         self._last_values: np.ndarray | None = None
+        self._last_slice: DatasetSlice | None = None
         self._metadata: DatasetMetadata | None = None
         self._data_service = HDF5DataService(cache_bytes=128 * 1024 * 1024)
         self._plot_title = ""
@@ -238,6 +239,7 @@ class DatasetViewer(QWidget):
         self._reader = None
         self._dataset_path = None
         self._last_values = None
+        self._last_slice = None
         self._metadata = None
         self._data_service.clear()
         self._plot_title = ""
@@ -260,6 +262,7 @@ class DatasetViewer(QWidget):
     def show_group(self, reader: HDF5Reader, object_path: str) -> None:
         self._cancel_active_task()
         self._last_values = None
+        self._last_slice = None
         self._metadata = None
         self._plot_title = ""
         children = reader.list_children(object_path)
@@ -291,6 +294,7 @@ class DatasetViewer(QWidget):
         self._reader = reader
         self._dataset_path = dataset_path
         self._last_values = None
+        self._last_slice = None
         self._metadata = None
         self._plot_title = dataset_path
         self.heading.setText(dataset_path)
@@ -512,11 +516,13 @@ class DatasetViewer(QWidget):
     def _display_preview(self, slice_data: DatasetSlice, indices: tuple[int, ...]) -> None:
         self._last_values = np.asarray(slice_data.values)
         self._populate_data_table(self._last_values)
-        axes_text = (
-            f"X axis {slice_data.x_axis}"
-            if slice_data.y_axis is None
-            else f"X axis {slice_data.x_axis}, Y axis {slice_data.y_axis}"
-        )
+        if slice_data.x_axis is None:
+            axes_text = "scalar dataset"
+        elif slice_data.y_axis is None:
+            axes_text = f"X axis {slice_data.x_axis}"
+        else:
+            axes_text = f"X axis {slice_data.x_axis}, Y axis {slice_data.y_axis}"
+        self._last_slice = slice_data
         self.data_note.setText(
             f"Preview uses {axes_text}; at most 512 points are sampled per displayed axis. "
             "The table shows at most 100 rows and 30 columns."
@@ -530,10 +536,23 @@ class DatasetViewer(QWidget):
     def _refresh_plot(self, *_args) -> None:
         if self._last_values is None:
             return
+        slice_data = self._last_slice
         self.plot_canvas.plot_array(
             self._last_values,
             title=self._plot_title,
             plot_kind=str(self.plot_kind_combo.currentData()),
+            x_values=slice_data.x_indices if slice_data is not None else None,
+            y_values=slice_data.y_indices if slice_data is not None else None,
+            x_label=(
+                f"Axis {slice_data.x_axis} index"
+                if slice_data is not None and slice_data.x_axis is not None
+                else "Sample index"
+            ),
+            y_label=(
+                f"Axis {slice_data.y_axis} index"
+                if slice_data is not None and slice_data.y_axis is not None
+                else "Value"
+            ),
         )
 
     def _async_failed(self, task_id: int, message: str) -> None:
