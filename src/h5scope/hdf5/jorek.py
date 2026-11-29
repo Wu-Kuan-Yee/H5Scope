@@ -258,7 +258,8 @@ class JOREKReader:
             )
             if vertex.shape != expected_vertex_shape:
                 raise ValueError(
-                    f"Unexpected JOREK vertex shape {vertex.shape}; expected {expected_vertex_shape}."
+                    f"Unexpected JOREK vertex shape {vertex.shape}; "
+                    f"expected {expected_vertex_shape}."
                 )
             if element_size.shape != expected_size_shape:
                 raise ValueError(
@@ -322,8 +323,8 @@ class JOREKReader:
                 )
 
             size = element_size[:, :, element].T
-            r_coefficients = coordinates[0, :, node_ids].T
-            z_coefficients = coordinates[1, :, node_ids].T
+            r_coefficients = coordinates[0][:, node_ids].T
+            z_coefficients = coordinates[1][:, node_ids].T
             field_coefficients = coefficients[:, node_ids].T
 
             start = element * points_per_element
