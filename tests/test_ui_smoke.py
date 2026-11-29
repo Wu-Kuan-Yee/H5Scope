@@ -8,6 +8,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
+from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication
 
 from h5scope.ui.main_window import MainWindow
@@ -42,7 +43,11 @@ def test_main_window_opens_file_and_displays_dataset(
         for index in range(root.childCount())
         if root.child(index).text(0) == "field"
     )
+    loaded = QEventLoop()
+    window.object_viewer.dataset_loaded.connect(loaded.quit)
     window.file_tree.setCurrentItem(field_item)
+    QTimer.singleShot(5000, loaded.quit)
+    loaded.exec()
 
     assert window.object_viewer.heading.text() == "/field"
     assert window.object_viewer.data_table.rowCount() == 2
