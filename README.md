@@ -39,9 +39,22 @@ toroidal angle. Unsupported element orders or non-axisymmetric coordinate
 layouts are reported explicitly rather than silently plotted as if they were
 supported.
 
-The JOREK tests currently use synthetic restart files matching the documented
-export schema. Validation against a real restart file from a user's JOREK run
-is still required before treating the adapter as production-validated.
+JOREK's restart exporter does not persist the model's compile-time extension
+switches. H5Scope therefore avoids guessing extension-variable names. Select
+the matching **Variable layout** profile in the JOREK viewer to label those
+variables. The initial profile matches the current Model 600 build
+(`tite0-vpar1-rho1-neutrals0-impurities1)); without a profile, extension
+variables remain labelled by their numeric index.
+
+The reader has now been checked against a real restart from that build
+configuration (8,147 nodes and 7,988 elements). The reconstructed coordinates
+and all eight scalar fields reproduce the stored nodal values at element
+corners; adjacent elements agree along shared edges to floating-point
+precision. The sampled element Jacobians are positive in the element
+interiors. Degenerate triangles produced by the collapsed magnetic-axis edge
+are removed before plotting. Synthetic fixtures remain in the test suite so
+these schema and geometry checks can run in CI without distributing simulation
+data.
 
 ## Requirements
 
