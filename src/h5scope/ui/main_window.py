@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QSplitter,
 )
 
-from h5scope.hdf5 import HDF5Reader
+from h5scope.hdf5 import HDF5Reader, JOREKReader
 
 from .dataset_viewer import DatasetViewer
 from .file_tree import HDF5TreeWidget
@@ -115,6 +115,9 @@ class MainWindow(QMainWindow):
             self.object_viewer.show_empty()
             return
 
+        self.object_viewer.set_jorek_file(
+            path if JOREKReader.is_jorek_file(path) else None
+        )
         self.setWindowTitle(f"H5Scope — {path.name}")
         self.statusBar().showMessage(f"Opened {path.name}")
 
