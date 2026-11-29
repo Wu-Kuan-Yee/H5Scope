@@ -80,9 +80,7 @@ class HDF5DataService:
         stat = path.stat()
         return str(path), int(stat.st_mtime_ns), int(stat.st_size)
 
-    def get_dataset_metadata(
-        self, filename: str | Path, dataset_path: str
-    ) -> DatasetMetadata:
+    def get_dataset_metadata(self, filename: str | Path, dataset_path: str) -> DatasetMetadata:
         """Retrieve metadata without retaining any open HDF5 handles."""
 
         return HDF5Reader(filename).get_dataset_metadata(dataset_path)
