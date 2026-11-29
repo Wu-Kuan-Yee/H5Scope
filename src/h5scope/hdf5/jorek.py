@@ -40,6 +40,7 @@ class JOREKMetadata:
     n_degrees: int
     n_vertex_max: int
     time: float | None
+    variable_layout: str | None
     variables: tuple[JOREKVariable, ...]
 
 
@@ -82,21 +83,60 @@ def _read_scalar(h5file: h5py.File, name: str, default: int | float | None = Non
     return value.reshape(()).item()
 
 
-def _variables_for_model(model: int, n_var: int) -> tuple[JOREKVariable, ...]:
-    known: dict[int, tuple[str, str]] = {
+_MODEL600_LAYOUTS: dict[str, dict[int, tuple[str, str]]] = {
+    "model600-tite0-vpar1-rho1-neutrals0-impurities1": {
         1: ("Psi", "Poloidal magnetic flux"),
         2: ("u", "Velocity stream function"),
         3: ("zj", "Toroidal plasma current"),
-        4: ("omega", "Toroidal vorticity"),
+        4: ("w", "Vorticity"),
+        5: ("rho", "Particle density"),
+        6: ("T", "Temperature"),
+        7: ("Vpar", "Parallel velocity"),
+        8: ("rhoimp", "Impurity density"),
     }
+}
+
+
+def _variables_for_model(
+    model: int,
+    n_var: int,
+    variable_layout: str | None = None,
+) -> tuple[JOREKVariable, ...]:
+    """Name variables only when the model layout is known.
+
+    JOREK's restart exporter does not persist the model's compile-time
+    feature switches. Model 600 therefore needs an explicit layout
+    profile before extension-variable indices can be named unambiguously.
+    """
+
+    known: dict[int, tuple[str, str]] = {}
     if model == 600:
-        known[5] = ("rho", "Particle density")
+        known.update(
+            {
+                1: ("Psi", "Poloidal magnetic flux"),
+                2: ("u", "Velocity stream function"),
+                3: ("zj", "Toroidal plasma current"),
+                4: ("w", "Vorticity"),
+            }
+        )
+
+    if variable_layout is not None:
+        if variable_layout not in _MODEL600_LAYOUTS:
+            raise ValueError(f"Unsupported JOREK variable layout: {variable_layout!r}")
+        if model != 600:
+            raise ValueError("The selected variable layout is only valid for JOREK model 600.")
+        layout = _MODEL600_LAYOUTS[variable_layout]
+        if n_var != len(layout):
+            raise ValueError(
+                f"Variable layout {variable_layout!r} requires {len(layout)} variables; "
+                f"the restart contains {n_var}."
+            )
+        known.update(layout)
 
     return tuple(
         JOREKVariable(index, *known.get(index, (f"Variable {index}", "Unmapped JOREK variable")))
         for index in range(1, n_var + 1)
     )
-
 
 def _cubic_hermite_1d(coordinate: np.ndarray) -> np.ndarray:
     """Return value and derivative basis functions at both interval ends."""
@@ -139,8 +179,9 @@ class JOREKReader:
     the generic HDF5 reader and are rejected explicitly for reconstruction.
     """
 
-    def __init__(self, filename: str | Path) -> None:
+    def __init__(self, filename: str | Path, *, variable_layout: str | None = None) -> None:
         self.path = Path(filename).expanduser()
+        self.variable_layout = variable_layout
 
     @classmethod
     def is_jorek_file(cls, filename: str | Path) -> bool:
@@ -187,7 +228,12 @@ class JOREKReader:
             n_degrees=values["n_degrees"],
             n_vertex_max=values["n_vertex_max"],
             time=float(time_value) if time_value is not None else None,
-            variables=_variables_for_model(values["jorek_model"], values["n_var"]),
+            variable_layout=self.variable_layout,
+            variables=_variables_for_model(
+                values["jorek_model"],
+                values["n_var"],
+                self.variable_layout,
+            ),
         )
 
     def read_field_mesh(
@@ -352,6 +398,21 @@ class JOREKReader:
             triangle_start = element * triangles_per_element
             triangle_stop = triangle_start + triangles_per_element
             all_triangles[triangle_start:triangle_stop] = local_triangles_array + start
+
+        # JOREK meshes may collapse an edge onto the magnetic axis. Such
+        # edges create zero-area triangles; remove them before Matplotlib's
+        # triangulation routines see the mesh.
+        triangle_points = all_triangles
+        point_a = triangle_points[:, 0]
+        point_b = triangle_points[:, 1]
+        point_c = triangle_points[:, 2]
+        twice_area = (
+            (all_r[point_b] - all_r[point_a]) * (all_z[point_c] - all_z[point_a])
+            - (all_z[point_b] - all_z[point_a]) * (all_r[point_c] - all_r[point_a])
+        )
+        mesh_scale = max(float(np.ptp(all_r)), float(np.ptp(all_z)), np.finfo(float).tiny)
+        area_tolerance = 64.0 * np.finfo(float).eps * mesh_scale**2
+        all_triangles = all_triangles[np.abs(twice_area) > area_tolerance]
 
         return JOREKFieldMesh(
             r=all_r,
