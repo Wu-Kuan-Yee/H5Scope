@@ -431,11 +431,7 @@ class DatasetViewer(QWidget):
             return
         ndim = len(self._metadata.shape)
         x_axis = int(self._x_axis_combo.currentData())
-        y_axis = (
-            int(self._y_axis_combo.currentData())
-            if self._y_axis_combo is not None
-            else None
-        )
+        y_axis = int(self._y_axis_combo.currentData()) if self._y_axis_combo is not None else None
         if y_axis == x_axis:
             y_axis = (y_axis + 1) % ndim
         fixed_indices = {axis: control.value() for axis, control in self._fixed_controls.items()}
