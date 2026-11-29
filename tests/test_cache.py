@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import time
 
 import h5py
 import numpy as np
@@ -48,6 +49,7 @@ def test_cache_key_tracks_file_changes(tmp_path: Path) -> None:
 
     service = HDF5DataService(cache_bytes=4096)
     first = service.read_dataset_slice(filename, "/signal", x_axis=0)
+    time.sleep(0.02)
     with h5py.File(filename, "a") as h5file:
         h5file["signal"][...] = np.arange(4) + 10
 
