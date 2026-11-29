@@ -41,6 +41,10 @@ class PlotCanvas(FigureCanvasQTAgg):
         *,
         title: str,
         plot_kind: str = "auto",
+        x_values: np.ndarray | None = None,
+        y_values: np.ndarray | None = None,
+        x_label: str | None = None,
+        y_label: str | None = None,
     ) -> None:
         """Plot a scalar, vector, or matrix when its dtype is numeric."""
 
@@ -77,39 +81,51 @@ class PlotCanvas(FigureCanvasQTAgg):
             axes.text(0.5, 0.5, f"Value: {array.item():.6g}", ha="center", va="center")
         elif array.ndim == 1:
             axes = self.figure.add_subplot(111)
-            axes.plot(np.arange(array.size), array)
-            axes.set_xlabel("Sample index")
-            axes.set_ylabel("Value")
+            x_axis = np.arange(array.size) if x_values is None else np.asarray(x_values)
+            axes.plot(x_axis, array)
+            axes.set_xlabel(x_label or "Sample index")
+            axes.set_ylabel(y_label or "Value")
             axes.grid(True, alpha=0.25)
-        elif array.ndim == 2 and plot_kind == "surface":
-            axes = self.figure.add_subplot(111, projection="3d")
-            x_grid, y_grid = np.meshgrid(
-                np.arange(array.shape[1]),
-                np.arange(array.shape[0]),
-            )
-            surface = axes.plot_surface(x_grid, y_grid, array, cmap="viridis")
-            axes.set_xlabel("Sample index (x)")
-            axes.set_ylabel("Sample index (y)")
-            axes.set_zlabel("Value")
-            self.figure.colorbar(surface, ax=axes, label="Value", shrink=0.75)
         elif array.ndim == 2:
-            axes = self.figure.add_subplot(111)
-            if plot_kind == "contour":
-                artist = axes.contour(array, levels=20)
-                self.figure.colorbar(artist, ax=axes, label="Value")
-            elif plot_kind == "contourf":
-                artist = axes.contourf(array, levels=32)
-                self.figure.colorbar(artist, ax=axes, label="Value")
+            x_axis = np.arange(array.shape[1]) if x_values is None else np.asarray(x_values)
+            y_axis = np.arange(array.shape[0]) if y_values is None else np.asarray(y_values)
+            x_grid, y_grid = np.meshgrid(x_axis, y_axis)
+            can_draw_surface = min(array.shape) >= 2
+
+            if plot_kind == "surface" and can_draw_surface:
+                axes = self.figure.add_subplot(111, projection="3d")
+                artist = axes.plot_surface(x_grid, y_grid, array, cmap="viridis")
+                axes.set_zlabel("Value")
+                self.figure.colorbar(artist, ax=axes, label="Value", shrink=0.75)
             else:
-                artist = axes.imshow(
-                    array,
-                    origin="lower",
-                    aspect="auto",
-                    interpolation="nearest",
-                )
-                self.figure.colorbar(artist, ax=axes, label="Value")
-            axes.set_xlabel("Sample index (axis -1)")
-            axes.set_ylabel("Sample index (axis -2)")
+                axes = self.figure.add_subplot(111)
+                if plot_kind == "contour" and can_draw_surface:
+                    artist = axes.contour(x_grid, y_grid, array, levels=20)
+                    self.figure.colorbar(artist, ax=axes, label="Value")
+                elif plot_kind == "contourf" and can_draw_surface:
+                    artist = axes.contourf(x_grid, y_grid, array, levels=32)
+                    self.figure.colorbar(artist, ax=axes, label="Value")
+                else:
+                    x_extent = (
+                        (x_axis[0] - 0.5, x_axis[0] + 0.5)
+                        if x_axis.size == 1
+                        else (x_axis[0], x_axis[-1])
+                    )
+                    y_extent = (
+                        (y_axis[0] - 0.5, y_axis[0] + 0.5)
+                        if y_axis.size == 1
+                        else (y_axis[0], y_axis[-1])
+                    )
+                    artist = axes.imshow(
+                        array,
+                        origin="lower",
+                        aspect="auto",
+                        interpolation="nearest",
+                        extent=(*x_extent, *y_extent),
+                    )
+                    self.figure.colorbar(artist, ax=axes, label="Value")
+            axes.set_xlabel(x_label or "Sample index (x)")
+            axes.set_ylabel(y_label or "Sample index (y)")
         else:
             axes = self.figure.add_subplot(111)
             axes.set_axis_off()
