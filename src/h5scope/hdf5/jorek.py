@@ -138,6 +138,7 @@ def _variables_for_model(
         for index in range(1, n_var + 1)
     )
 
+
 def _cubic_hermite_1d(coordinate: np.ndarray) -> np.ndarray:
     """Return value and derivative basis functions at both interval ends."""
 
