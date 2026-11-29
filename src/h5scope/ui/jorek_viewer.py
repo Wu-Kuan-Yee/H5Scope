@@ -28,6 +28,7 @@ class JOREKViewer(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._reader: JOREKReader | None = None
+        self._filename: Path | None = None
         self._metadata: JOREKMetadata | None = None
         self._mesh: JOREKFieldMesh | None = None
         self._active_task: TaskHandle | None = None
@@ -35,6 +36,16 @@ class JOREKViewer(QWidget):
 
         layout = QVBoxLayout(self)
         controls = QHBoxLayout()
+
+        controls.addWidget(QLabel("Variable layout:"))
+        self.layout_combo = QComboBox()
+        self.layout_combo.addItem("Automatic / unknown extensions", None)
+        self.layout_combo.addItem(
+            "Model 600: T, Vpar, rho, rhoimp (current build)",
+            "model600-tite0-vpar1-rho1-neutrals0-impurities1",
+        )
+        self.layout_combo.currentIndexChanged.connect(self._layout_changed)
+        controls.addWidget(self.layout_combo)
 
         controls.addWidget(QLabel("Variable:"))
         self.variable_combo = QComboBox()
@@ -84,6 +95,7 @@ class JOREKViewer(QWidget):
         self._set_controls_enabled(False)
 
     def _set_controls_enabled(self, enabled: bool) -> None:
+        self.layout_combo.setEnabled(enabled)
         self.variable_combo.setEnabled(enabled)
         self.phi_spin.setEnabled(enabled)
         self.resolution_spin.setEnabled(enabled)
@@ -95,10 +107,15 @@ class JOREKViewer(QWidget):
             self._tasks.cancel(self._active_task)
             self._active_task = None
 
+    def _layout_changed(self, *_args) -> None:
+        if self._filename is not None:
+            self.set_file(self._filename)
+
     def set_file(self, filename: str | Path | None) -> None:
         """Load metadata for a JOREK file in a background task."""
 
         self._cancel_active_task()
+        self._filename = Path(filename).expanduser() if filename is not None else None
         self._reader = None
         self._metadata = None
         self._mesh = None
@@ -110,7 +127,12 @@ class JOREKViewer(QWidget):
             self.plot_canvas.show_message("Open a JOREK HDF5 restart file.")
             return
 
-        self._reader = JOREKReader(filename)
+        self._set_controls_enabled(False)
+        self.layout_combo.setEnabled(True)
+        self._reader = JOREKReader(
+            filename,
+            variable_layout=self.layout_combo.currentData(),
+        )
         self.status_label.setText("Reading JOREK restart metadata…")
         self.plot_canvas.show_message("Reading JOREK restart metadata…")
         reader = self._reader
@@ -138,10 +160,11 @@ class JOREKViewer(QWidget):
         self.variable_combo.blockSignals(False)
 
         time_text = "not recorded" if metadata.time is None else f"{metadata.time:.8g}"
+        layout_text = metadata.variable_layout or "compile-time layout not specified"
         self.status_label.setText(
             f"JOREK model {metadata.model} · restart v{metadata.restart_version} · "
             f"{metadata.n_nodes:,} nodes · {metadata.n_elements:,} elements · "
-            f"{metadata.n_var} variables · t = {time_text}"
+            f"{metadata.n_var} variables · t = {time_text} · layout: {layout_text}"
         )
         self._set_controls_enabled(True)
         self._request_field()
