@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from h5scope.hdf5 import DatasetMetadata, HDF5Reader
+from h5scope.hdf5 import DatasetMetadata, DatasetSlice, HDF5DataService, HDF5Reader
 
 from .async_tasks import AsyncTaskPool, TaskHandle
 from .jorek_viewer import JOREKViewer
@@ -79,6 +79,8 @@ class DatasetViewer(QWidget):
         self._tasks = AsyncTaskPool(self, max_workers=2)
         self._active_task: TaskHandle | None = None
         self._last_values: np.ndarray | None = None
+        self._metadata: DatasetMetadata | None = None
+        self._data_service = HDF5DataService(cache_bytes=128 * 1024 * 1024)
         self._plot_title = ""
 
         layout = QVBoxLayout(self)
@@ -230,6 +232,8 @@ class DatasetViewer(QWidget):
         self._reader = None
         self._dataset_path = None
         self._last_values = None
+        self._metadata = None
+        self._data_service.clear()
         self._plot_title = ""
         self._clear_slice_controls()
         self.set_jorek_file(None)
@@ -250,6 +254,7 @@ class DatasetViewer(QWidget):
     def show_group(self, reader: HDF5Reader, object_path: str) -> None:
         self._cancel_active_task()
         self._last_values = None
+        self._metadata = None
         self._plot_title = ""
         children = reader.list_children(object_path)
         attributes = reader.get_attributes(object_path)
@@ -293,10 +298,17 @@ class DatasetViewer(QWidget):
 
         def load_dataset():
             metadata = reader.get_dataset_metadata(dataset_path)
-            indices = tuple(0 for _ in metadata.shape[:-2]) if len(metadata.shape) > 2 else ()
-            values = reader.read_dataset_preview(
+            ndim = len(metadata.shape)
+            indices = tuple(0 for _ in metadata.shape[:-2]) if ndim > 2 else ()
+            fixed_indices = dict(enumerate(indices))
+            x_axis = ndim - 1 if ndim else None
+            y_axis = ndim - 2 if ndim >= 2 else None
+            values = self._data_service.read_dataset_slice(
+                reader.path,
                 dataset_path,
-                leading_indices=indices,
+                x_axis=x_axis,
+                y_axis=y_axis,
+                fixed_indices=fixed_indices,
                 max_points_per_axis=512,
             )
             return metadata, values, indices
@@ -364,9 +376,10 @@ class DatasetViewer(QWidget):
             return
         self._active_task = None
         metadata, values, indices = result
-        if not isinstance(metadata, DatasetMetadata):
-            self._async_failed(task_id, "Unexpected dataset metadata result.")
+        if not isinstance(metadata, DatasetMetadata) or not isinstance(values, DatasetSlice):
+            self._async_failed(task_id, "Unexpected dataset metadata or slice result.")
             return
+        self._metadata = metadata
         self._populate_attributes(metadata.attributes)
         self.overview.setPlainText(self._format_metadata(metadata))
         self._configure_slice_controls(metadata)
@@ -380,13 +393,23 @@ class DatasetViewer(QWidget):
         indices = tuple(control.value() for control in self._slice_controls)
         self._cancel_active_task()
         reader = self._reader
+        metadata = self._metadata
         dataset_path = self._dataset_path
+        if metadata is None:
+            return
+        ndim = len(metadata.shape)
+        x_axis = ndim - 1 if ndim else None
+        y_axis = ndim - 2 if ndim >= 2 else None
+        fixed_indices = dict(enumerate(indices))
         self.data_note.setText("Reading selected slice in the background…")
         handle = self._tasks.submit(
             lambda: (
-                reader.read_dataset_preview(
+                self._data_service.read_dataset_slice(
+                    reader.path,
                     dataset_path,
-                    leading_indices=indices,
+                    x_axis=x_axis,
+                    y_axis=y_axis,
+                    fixed_indices=fixed_indices,
                     max_points_per_axis=512,
                 ),
                 indices,
@@ -403,11 +426,16 @@ class DatasetViewer(QWidget):
         values, indices = result
         self._display_preview(values, indices)
 
-    def _display_preview(self, values: np.ndarray, indices: tuple[int, ...]) -> None:
-        self._last_values = np.asarray(values)
+    def _display_preview(self, slice_data: DatasetSlice, indices: tuple[int, ...]) -> None:
+        self._last_values = np.asarray(slice_data.values)
         self._populate_data_table(self._last_values)
+        axes_text = (
+            f"X axis {slice_data.x_axis}"
+            if slice_data.y_axis is None
+            else f"X axis {slice_data.x_axis}, Y axis {slice_data.y_axis}"
+        )
         self.data_note.setText(
-            "Preview is sampled to at most 512 points per displayed axis. "
+            f"Preview uses {axes_text}; at most 512 points are sampled per displayed axis. "
             "The table shows at most 100 rows and 30 columns."
         )
         suffix = ""
