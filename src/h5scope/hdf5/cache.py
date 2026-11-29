@@ -75,10 +75,10 @@ class HDF5DataService:
         )
 
     @staticmethod
-    def _file_signature(filename: str | Path) -> tuple[str, int, int]:
+    def _file_signature(filename: str | Path) -> tuple[str, int, int, int]:
         path = Path(filename).expanduser().resolve()
         stat = path.stat()
-        return str(path), int(stat.st_mtime_ns), int(stat.st_size)
+        return str(path), int(stat.st_mtime_ns), int(stat.st_ctime_ns), int(stat.st_size)
 
     def get_dataset_metadata(self, filename: str | Path, dataset_path: str) -> DatasetMetadata:
         """Retrieve metadata without retaining any open HDF5 handles."""
