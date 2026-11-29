@@ -7,7 +7,7 @@ import threading
 from dataclasses import dataclass
 from collections.abc import Callable
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
 
 
 class WorkerSignals(QObject):
@@ -85,7 +85,7 @@ class AsyncTaskPool(QObject):
         worker = _FunctionWorker(task_id, function, cancellation, signals)
         signals.done.connect(self._on_done)
         self._workers[task_id] = worker
-        self._pool.start(worker)
+        QTimer.singleShot(0, lambda: self._pool.start(worker))
         return TaskHandle(task_id, cancellation, signals)
 
     def cancel(self, handle: TaskHandle | None) -> None:
